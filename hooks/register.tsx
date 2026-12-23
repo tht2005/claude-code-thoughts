@@ -13,10 +13,67 @@ const countRows = (text: string, columns: number): number =>
     .split('\n')
     .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / columns)), 0)
 
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+// The printable characters among the first bytes of a base64 text.
+const headOf = (encoded: string, length: number): string => {
+  let bits = 0
+  let held = 0
+  let out = ''
+
+  for (const char of encoded.slice(0, length)) {
+    const value = BASE64.indexOf(char)
+
+    if (value < 0) {
+      break
+    }
+
+    bits = (bits << 6) | value
+    held += 6
+
+    if (held >= 8) {
+      held -= 8
+      const byte = (bits >> held) & 255
+      out += byte >= 32 && byte < 127 ? String.fromCharCode(byte) : ' '
+    }
+  }
+
+  return out
+}
+
+// On some models Claude Code gets the text written between two tool calls as a
+// summary in a block of the thinking kind, and draws it itself as a reply row
+// marked "summary". Nothing the engine hands a mod names that kind; the start of
+// the block's signature does, as seen on Claude Code 2.1.357. Where that stops
+// being true this answers false, and the summary shows twice, as before.
+const isReplySummary = (block: { type: string; [field: string]: unknown }): boolean =>
+  block.type === 'thinking' &&
+  typeof block.signature === 'string' &&
+  headOf(block.signature, 80).includes('narration')
+
 // Copies each thinking block of the main conversation into the transcript as a
 // notice row (type "system": the model never reads it), so the thinking summary
 // is visible in the normal view. The stream itself is passed on unchanged.
 export const register: Register = on => {
+  // The texts of the reply summaries seen so far and not yet met in the stream.
+  const replySummaries = new Set<string>()
+
+  on('session.append', { door: 'response' }, ($, e, next) => {
+    if (e.agentId === undefined) {
+      for (const block of e.message.content) {
+        if (isReplySummary(block) && typeof block.thinking === 'string') {
+          if (replySummaries.size > 50) {
+            replySummaries.clear()
+          }
+
+          replySummaries.add(block.thinking.trim())
+        }
+      }
+    }
+
+    return next(e)
+  })
+
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'thoughts',
@@ -50,7 +107,8 @@ export const register: Register = on => {
       text = ''
       openIndex = -1
 
-      if (body === '') {
+      // Claude Code draws a reply summary itself: no second row for it.
+      if (body === '' || replySummaries.delete(body)) {
         return
       }
 

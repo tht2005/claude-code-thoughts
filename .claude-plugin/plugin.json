@@ -1,6 +1,6 @@
 {
   "name": "thoughts",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Shows each thinking summary of the main conversation as a dim row in the normal view, while tool output stays folded. A long one is cut to a few lines and opens on a click or with /thoughts.",
   "author": { "name": "tht2005" },
   "license": "MIT",
