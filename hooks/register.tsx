@@ -93,14 +93,25 @@ export const register: Register = on => {
     const columns = Math.max(20, (e.viewport?.columns ?? 100) - 4)
     const rows = countRows(body, columns)
     const isLong = rows > FOLD_ROWS + 1
+    // The mark has a fixed width: without one a wide thought squeezed it, and
+    // the text moved a column to the left. A long thought is a Button, which
+    // the terminal draws with one column of its own at the left, so there the
+    // mark takes one column and the text still starts in the third.
+    const marker = (
+      <Box width={isLong ? 1 : 2} flexShrink={0}>
+        <Text dimColor>{'∴'}</Text>
+      </Box>
+    )
 
     if (!isLong) {
       return (
         <Box flexDirection="row" marginTop={1}>
-          <Text dimColor>{'∴ '}</Text>
-          <Text dimColor italic>
-            {body}
-          </Text>
+          {marker}
+          <Box flexGrow={1} flexShrink={1}>
+            <Text dimColor italic>
+              {body}
+            </Text>
+          </Box>
         </Box>
       )
     }
@@ -120,26 +131,28 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="row" marginTop={1}>
-        <Text dimColor>{'∴ '}</Text>
-        <Button
-          key="toggle"
-          plain
-          label={isOpen ? 'Fold this thought' : 'Show the whole thought'}
-          onPress={() => update($, flipped, value => !value)}
-        >
-          <Box flexDirection="column">
-            {isOpen ? (
-              <Text dimColor italic>
-                {shown}
-              </Text>
-            ) : (
-              <Text dimColor italic maxLines={FOLD_ROWS}>
-                {shown}
-              </Text>
-            )}
-            <Text dimColor>{hint}</Text>
-          </Box>
-        </Button>
+        {marker}
+        <Box flexGrow={1} flexShrink={1}>
+          <Button
+            key="toggle"
+            plain
+            label={isOpen ? 'Fold this thought' : 'Show the whole thought'}
+            onPress={() => update($, flipped, value => !value)}
+          >
+            <Box flexDirection="column">
+              {isOpen ? (
+                <Text dimColor italic>
+                  {shown}
+                </Text>
+              ) : (
+                <Text dimColor italic maxLines={FOLD_ROWS}>
+                  {shown}
+                </Text>
+              )}
+              <Text dimColor>{hint}</Text>
+            </Box>
+          </Button>
+        </Box>
       </Box>
     )
   })
