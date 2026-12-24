@@ -1,6 +1,6 @@
 import { atom, memberOf, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
-import type { Popup } from '../types'
+import type { EngineInterface, Register } from 'claude-code'
+import type { Popup, ThoughtOnly } from '../types'
 
 // The most lines a thought takes before it is cut.
 const MAX_ROWS = 6
@@ -18,9 +18,13 @@ const isFoldedTool = (name: string): boolean =>
   FOLDED_TOOLS.has(name) || name.startsWith('mcp__')
 
 const NO_POPUP: Popup = { callId: '', text: '' }
+const NO_BLOCK: ThoughtOnly = { block: '', above: '' }
 
 const isFlipped = atom({ plugin: 'thoughts', key: 'isFlipped' } as const, false)
+const isMoving = atom({ plugin: 'thoughts', key: 'isMoving' } as const, false)
+const movingRow = atom({ plugin: 'thoughts', key: 'movingRow' } as const, '')
 const popup = atom({ plugin: 'thoughts', key: 'popup' } as const, NO_POPUP)
+const thoughtOnly = atom({ plugin: 'thoughts', key: 'thoughtOnly' } as const, NO_BLOCK)
 
 // The rows a text takes at a width, counted by characters.
 const countRows = (text: string, columns: number): number =>
@@ -69,12 +73,33 @@ const isReplySummary = (block: { type: string; [field: string]: unknown }): bool
   typeof block.signature === 'string' &&
   headOf(block.signature, 80).includes('narration')
 
+// The row whose mark moves, by its id at ui.render; '' when none does. The
+// same value as `movingRow`, held here so that most checks read no state.
+type Moving = { row: string }
+
+const stopRow = async ($: EngineInterface, moving: Moving): Promise<void> => {
+  if (moving.row !== '') {
+    const row = moving.row
+    moving.row = ''
+    await update($, movingRow, () => '')
+    await update($, memberOf(isMoving, { requestId: row }), () => false)
+  }
+}
+
+const isThinking = (block: { type: string }): boolean =>
+  block.type === 'thinking' || block.type === 'redacted_thinking'
+
 // Claude Code keeps the full thought inside a tool block when the thought stands
 // before or after one of the block's calls. Such a thought is only shown above
 // the block while the block is live, and again above the next block when no new
 // thought came first. Any other thought gets a row of its own in the transcript,
 // a notice (type "system": the model never reads it). The stream itself is
 // passed on unchanged.
+//
+// A thought that ends while no block is open is drawn by Claude Code too, as
+// "Thinking for 4s…" with the whole thought under it, until the response is
+// complete. The mod draws that line alone in its place, so the thought shows
+// once: in its row, whose mark moves for that time, or above the coming block.
 export const register: Register = on => {
   // The texts of the reply summaries seen so far and not yet met in the stream.
   const replySummaries = new Set<string>()
@@ -85,20 +110,53 @@ export const register: Register = on => {
   // The last thought, when a tool block holds it; '' when it has a row of its own.
   let heldThought = ''
 
-  on('session.append', { door: 'response' }, ($, e, next) => {
-    if (e.agentId === undefined) {
-      for (const block of e.message.content) {
-        if (isReplySummary(block) && typeof block.thinking === 'string') {
-          if (replySummaries.size > 50) {
-            replySummaries.clear()
-          }
+  // The block Claude Code opened for a thought while no tool block was open,
+  // by its id at ui.render; '' once another row followed the thought.
+  let thoughtBlock = ''
 
-          replySummaries.add(block.thinking.trim())
+  const moving: Moving = { row: '' }
+
+  on('session.append', { door: 'response' }, async ($, e, next) => {
+    if (e.agentId !== undefined) {
+      return next(e)
+    }
+
+    for (const block of e.message.content) {
+      if (isReplySummary(block) && typeof block.thinking === 'string') {
+        if (replySummaries.size > 50) {
+          replySummaries.clear()
         }
+
+        replySummaries.add(block.thinking.trim())
       }
     }
 
-    return next(e)
+    const isThought =
+      e.message.content.length > 0 &&
+      e.message.content.every(isThinking) &&
+      !e.message.content.some(isReplySummary)
+
+    // A thought with no block open: Claude Code opens a block for it, which
+    // the mod takes over before its first drawing. The block's id at
+    // ui.render, as seen on 2.1.358, is "collapsed-" and the id of its first
+    // row. Where it differs, Claude Code draws the block as before.
+    if (isThought && openBlock === '' && thoughtBlock === '') {
+      thoughtBlock = `collapsed-${e.uuid}`
+      const taken = { block: thoughtBlock, above: '' }
+      await update($, thoughtOnly, () => taken)
+    }
+
+    const stored = await next(e)
+
+    // Any other row ends that block, or gives it its first call: Claude Code's
+    // line now reads "Thought for 4s", so the mark of the thought's row stands
+    // still.
+    if (!isThought) {
+      thoughtBlock = ''
+      await stopRow($, moving)
+    }
+
+    return stored
   })
 
   on('turn.start', async ($, e, next) => {
@@ -106,6 +164,10 @@ export const register: Register = on => {
       openBlock = ''
       heldThought = ''
       await update($, popup, () => NO_POPUP)
+      thoughtBlock = ''
+      // A mark that a reload of the mod left moving stops here too.
+      moving.row = await read($, movingRow)
+      await stopRow($, moving)
     }
 
     return next(e)
@@ -116,6 +178,7 @@ export const register: Register = on => {
       openBlock = ''
       heldThought = ''
       await update($, popup, () => NO_POPUP)
+      await stopRow($, moving)
     }
 
     return next(e)
@@ -131,8 +194,9 @@ export const register: Register = on => {
     let shownLength = 0
 
     // Ends the thought read so far: above the block of `callId`, or in a row of
-    // its own where no block holds it.
-    const settle = async (callId: string) => {
+    // its own where no block holds it. `isLive` says that Claude Code goes on
+    // drawing the thought's block as live, so the mark of the row moves.
+    const settle = async (callId: string, isLive: boolean) => {
       const body = text.trim()
       index = -1
       text = ''
@@ -153,17 +217,36 @@ export const register: Register = on => {
 
       if (callId !== '') {
         await update($, popup, () => ({ callId, text: body }))
+
+        // The call is about to join the thought's block. Until it has, the
+        // thought stands above the mod's "Thinking…" line.
+        if (openBlock === '' && thoughtBlock !== '') {
+          const waiting = { block: thoughtBlock, above: body }
+          await update($, thoughtOnly, () => waiting)
+        }
+
         return
       }
 
+      await stopRow($, moving)
+
       try {
-        await $.session.append({
+        const { uuid } = await $.session.append({
           message: {
             type: 'system',
             name: 'thoughts.note',
             content: [{ type: 'text', text: body }],
           },
         })
+
+        // The row's id at ui.render, as seen on 2.1.358. Where it differs, the
+        // mark of the row stands still.
+        if (isLive && typeof uuid === 'string') {
+          const row = `row:${uuid}`
+          moving.row = row
+          await update($, movingRow, () => row)
+          await update($, memberOf(isMoving, { requestId: row }), () => true)
+        }
       } catch {
         // A refused row costs only the display of this one thought.
       }
@@ -172,7 +255,7 @@ export const register: Register = on => {
     for await (const chunk of next(e)) {
       if (chunk.kind === 'thinking') {
         if (chunk.index !== index && text !== '') {
-          await settle(openBlock)
+          await settle(openBlock, true)
         }
 
         index = chunk.index
@@ -185,7 +268,7 @@ export const register: Register = on => {
         }
       } else if (chunk.kind === 'tool') {
         const isFolded = isFoldedTool(chunk.name)
-        await settle(openBlock !== '' ? openBlock : isFolded ? chunk.id : '')
+        await settle(openBlock !== '' ? openBlock : isFolded ? chunk.id : '', true)
 
         if (!isFolded) {
           openBlock = ''
@@ -200,7 +283,9 @@ export const register: Register = on => {
           }
         }
       } else if (chunk.kind === 'text' && chunk.text.trim() !== '') {
-        await settle(openBlock)
+        // Written text ends the thought's block at once.
+        await settle(openBlock, false)
+        await stopRow($, moving)
 
         if (openBlock !== '') {
           openBlock = ''
@@ -211,52 +296,91 @@ export const register: Register = on => {
       yield chunk
     }
 
-    await settle(openBlock)
+    // The response is complete: Claude Code's line now reads "Thought for 4s".
+    await settle(openBlock, false)
+    await stopRow($, moving)
   })
 
   // The live thought is drawn in the block's own row, so what Claude Code draws
   // under a running tool (its ctrl+b hint) stays directly under the tool.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     const row = await next(e)
-    const { callId, text } = await read($, popup)
 
-    if (
-      text === '' ||
-      !e.props.isActive ||
-      e.props.isExpanded ||
-      !e.props.calls.some(call => call.tool_use_id === callId)
-    ) {
+    if (!e.props.isActive || e.props.isExpanded) {
       return row
     }
 
-    if (e.surface === 'terminal') {
-      const { Box, Client, Text } = $.ui.resolve(e)
+    const { callId, text } = await read($, popup)
+    const isAbove = text !== '' && e.props.calls.some(call => call.tool_use_id === callId)
+
+    if (e.surface !== 'terminal') {
+      if (!isAbove) {
+        return row
+      }
+
+      const { Box, Text } = $.ui.resolve(e)
 
       return (
         <Box flexDirection="column">
-          <Box flexDirection="row" marginTop={1}>
-            <Box width={2} flexShrink={0}>
-              <Client key="mark" module="./mark.tsx" props={null} width={1} height={1} />
-            </Box>
-            <Box flexGrow={1} flexShrink={1}>
-              <Text dimColor italic maxLines={MAX_ROWS}>
-                {joined(text)}
-              </Text>
-            </Box>
-          </Box>
+          <Text dimColor italic maxLines={MAX_ROWS}>
+            {`∴ ${joined(text)}`}
+          </Text>
           {row}
         </Box>
       )
     }
 
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Client, Text } = $.ui.resolve(e)
+    const thought = (shown: string) => (
+      <Box flexDirection="row" marginTop={1}>
+        <Box width={2} flexShrink={0}>
+          <Client key="mark" module="./mark.tsx" props={null} width={1} height={1} />
+        </Box>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text dimColor italic maxLines={MAX_ROWS}>
+            {joined(shown)}
+          </Text>
+        </Box>
+      </Box>
+    )
+
+    if (isAbove) {
+      return (
+        <Box flexDirection="column">
+          {thought(text)}
+          {row}
+        </Box>
+      )
+    }
+
+    if (e.props.calls.length > 0) {
+      return row
+    }
+
+    // A live block with a thought and no call: Claude Code draws "Thinking for
+    // 4s…" and, under it, the whole thought. The mod shows that thought itself,
+    // so it draws the line alone. A hook cannot cut Claude Code's own drawing
+    // down to its first line, so the line is the mod's and has no time in it.
+    const { block, above } = await read($, thoughtOnly)
+
+    if (block !== e.requestId) {
+      return row
+    }
+
+    const line = (
+      <Box marginTop={1} paddingLeft={2}>
+        <Text>{'Thinking…'}</Text>
+      </Box>
+    )
+
+    if (above === '') {
+      return line
+    }
 
     return (
       <Box flexDirection="column">
-        <Text dimColor italic maxLines={MAX_ROWS}>
-          {`∴ ${joined(text)}`}
-        </Text>
-        {row}
+        {thought(above)}
+        {line}
       </Box>
     )
   })
@@ -267,13 +391,21 @@ export const register: Register = on => {
     const columns = Math.max(20, (e.viewport?.columns ?? 100) - 4)
     const rows = countRows(body, columns)
     const isLong = rows > MAX_ROWS + 1
+    // The mark moves while Claude Code's line above the row reads "Thinking".
+    let mark = <Text dimColor>{'∴'}</Text>
+
+    if (e.surface === 'terminal' && (await read($, memberOf(isMoving, e)))) {
+      const { Client } = $.ui.resolve(e)
+      mark = <Client key="moving" module="./mark.tsx" props={null} width={1} height={1} />
+    }
+
     // The mark has a fixed width: without one a wide thought squeezed it, and
     // the text moved a column to the left. A long thought is a Button, which
     // the terminal draws with one column of its own at the left, so there the
     // mark takes one column and the text still starts in the third.
     const marker = (
       <Box width={isLong ? 1 : 2} flexShrink={0}>
-        <Text dimColor>{'∴'}</Text>
+        {mark}
       </Box>
     )
 

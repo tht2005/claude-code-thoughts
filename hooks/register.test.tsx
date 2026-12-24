@@ -151,3 +151,148 @@ test('a reply summary gets no row, and ends the block', async ($, on) => {
   expect(own[0]).toContain('alone again')
   expect(looks[1]).not.toContain('summary')
 })
+
+// A step's items for `play`: a chunk of the stream, or something the test does
+// at that point of it (store a row as Claude Code does, look at a value).
+type Item = TurnStepChunk | (() => Promise<unknown>)
+
+// Sets up one turn whose steps play the given items in order. `run` plays it;
+// `session` reads the rows back.
+const play = ($: Engine, on: On, steps: Item[][]) => {
+  const session = mock.session(on)
+  let step = 0
+  on('turn.start', () => ({ turnId: 't1' }))
+  on('turn.step', async function* () {
+    const index = step++
+
+    for (const item of steps[index] ?? []) {
+      if (typeof item === 'function') {
+        await item()
+      } else {
+        yield item
+      }
+    }
+
+    return { turnId: 't1', index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+
+  const run = async () => {
+    await $.turn.start({ text: 'go', turnId: 't1' })
+
+    for (const index of steps.keys()) {
+      for await (const _ of $.turn.step({ turnId: 't1', index, model: 'opus', messageCount: 1 })) {
+        // The stream only has to run to its end.
+      }
+    }
+  }
+
+  return { session, run }
+}
+
+// Stores one complete block of the response, as Claude Code does at its end.
+const stored = ($: Engine, uuid: string, block: { type: string; [field: string]: unknown }) => () =>
+  $.session.append({
+    door: 'response',
+    origin: { kind: 'model', model: 'opus' },
+    uuid,
+    message: { type: 'assistant', content: [block] },
+  })
+
+const thought = (text: string) => ({ type: 'thinking', thinking: text, signature: 'c2lnbmVk' })
+
+// The live block Claude Code opens for a thought: no call in it, and its id
+// names the thought's row.
+const thoughtBlock = (uuid: string) =>
+  ({
+    plugin: 'thoughts',
+    surface: 'terminal',
+    component: 'ToolGroup',
+    requestId: `collapsed-${uuid}`,
+    props: { calls: [], isActive: true, isExpanded: false },
+  }) as const
+
+// The texts the mod draws in the live block of the thought stored as `uuid`.
+const blockTexts = async ($: Engine, uuid: string) => {
+  const ui = await $.ui.mount(thoughtBlock(uuid))
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('|')
+  await ui.unmount()
+  return texts
+}
+
+// The id, at ui.render, of the row the mod wrote for a thought.
+const rowOf = (session: ReturnType<typeof mock.session>, text: string) => {
+  const row = session.appended().find(item => item.door !== 'response' && JSON.stringify(item.message).includes(text))
+  return row === undefined ? '' : `row:${row.uuid}`
+}
+
+// Records each write of a row's moving mark: the row's id and the new value.
+const markWrites = (on: On) => {
+  const writes: string[] = []
+  on('state.set', { plugin: 'thoughts', key: 'isMoving' }, ($, e, next) => {
+    writes.push(`${e.id} ${String(e.value)}`)
+    return next(e)
+  })
+  return writes
+}
+
+test('a thought alone: its live block is drawn as a line, with the thought in the row only', async ($, on) => {
+  const { session, run } = play($, on, [[think(0, 'on my own'), stored($, 'u1', thought('on my own'))]])
+  await run()
+
+  expect(rowOf(session, 'on my own')).not.toBe('')
+  expect(await blockTexts($, 'u1')).toBe('Thinking…')
+  // A block that is not this thought's own is left to Claude Code.
+  expect(await blockTexts($, 'u9')).toBe('')
+})
+
+test('the mark of the row moves until the row after the thought is complete', async ($, on) => {
+  const writes = markWrites(on)
+  const seen: string[] = []
+  const { session, run } = play($, on, [
+    [
+      think(0, 'on my own'),
+      stored($, 'u1', thought('on my own')),
+      tool(1, 'w1', 'Write'),
+      async () => seen.push(`edit begins: ${writes.join(', ')}`),
+      stored($, 'u2', { type: 'tool_use', id: 'w1', name: 'Write', input: {} }),
+      async () => seen.push(`edit complete: ${writes.join(', ')}`),
+    ],
+  ])
+  await run()
+
+  const row = rowOf(session, 'on my own')
+  expect(row).not.toBe('')
+  expect(seen).toEqual([`edit begins: ${row} true`, `edit complete: ${row} true, ${row} false`])
+})
+
+test('before written text the mark of the row stands still', async ($, on) => {
+  const writes = markWrites(on)
+  const { session, run } = play($, on, [
+    [think(0, 'on my own'), stored($, 'u1', thought('on my own')), say(1, 'answer')],
+  ])
+  await run()
+
+  expect(rowOf(session, 'on my own')).not.toBe('')
+  expect(writes).toEqual([])
+})
+
+test('before a folded tool the thought stands above the line until the call joins the block', async ($, on) => {
+  const { session, run } = play($, on, [
+    [think(0, 'the plan'), stored($, 'u1', thought('the plan')), tool(1, 'b1', 'Bash')],
+  ])
+  await run()
+
+  expect(rowOf(session, 'the plan')).toBe('')
+  expect(await blockTexts($, 'u1')).toBe('the plan|Thinking…')
+})
+
+test('with a tool block open, a thought takes no block of its own', async ($, on) => {
+  const { session, run } = play($, on, [
+    [tool(0, 'b1', 'Bash'), stored($, 'u1', { type: 'tool_use', id: 'b1', name: 'Bash', input: {} })],
+    [think(0, 'in the block'), stored($, 'u2', thought('in the block')), tool(1, 'b2', 'Read')],
+  ])
+  await run()
+
+  expect(rowOf(session, 'in the block')).toBe('')
+  expect(await blockTexts($, 'u2')).toBe('')
+})

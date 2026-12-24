@@ -23,6 +23,13 @@ opens it). The mod shows such a thought only while it is new:
   stays. A thought that would take more than 7 lines is cut to 6; a click opens
   it, and a second click folds it again.
 
+  After such a thought, Claude Code can take a while to write the next row, for
+  example the text of a long file edit. For that time it shows
+  `Thinking for 4s…` with the whole thought under it, so the thought would be
+  on screen twice. The mod draws the line `Thinking…` in its place, and the mark
+  of the row moves. When the next row is complete, the line reads
+  `Thought for 4s`, the mark stands still, and nothing else moves.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
@@ -65,6 +72,13 @@ Add plugin.
   before any other tool, with no block before it, gets a row of its own.
 - When a tool starts, Claude Code itself shows the thought under the tool for a
   moment, until the tool's own line replaces it.
+- The line `Thinking…` above a live row has no time in it. A mod cannot remove
+  only the copy of the thought that Claude Code draws under its own
+  `Thinking for 4s…`, so the mod draws the whole line. This is done in the
+  terminal only, and it rests on the ids that Claude Code 2.1.358 gives a block
+  and a row. Where they differ, Claude Code draws its line as before, the
+  thought shows twice until the next row is complete, and the mark stands
+  still.
 - The number of hidden lines is an estimate from the terminal's width.
 - The transcript view (Ctrl+O) shows the thinking itself, so a thought with a
   row of its own can appear there twice. So does a click on Claude Code's
@@ -77,8 +91,9 @@ Add plugin.
 
 ## Tested
 
-On Claude Code 2.1.357 only, in short terminal sessions on Linux. Other
-versions, the desktop app and the VS Code extension are not tested.
+On Claude Code 2.1.357 and 2.1.358, in short terminal sessions on Linux; the
+`Thinking…` line and the moving mark of a row on 2.1.358 only. Other versions,
+the desktop app and the VS Code extension are not tested.
 
 ## Change it
 
