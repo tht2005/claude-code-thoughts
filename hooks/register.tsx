@@ -32,8 +32,121 @@ const countRows = (text: string, columns: number): number =>
     .split('\n')
     .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / columns)), 0)
 
-// The paragraphs joined, so no row of a cut thought is blank.
+// The lines of a text joined: each line break, with the white space around it,
+// becomes one space.
 const joined = (text: string): string => text.replace(/\s*\n\s*/g, ' ')
+
+// The colour of inline code in a thought: the one Claude Code gives inline code
+// in a reply, as seen on 2.1.358.
+const CODE_COLOR = 'permission'
+
+// A piece of a thought's text, and how it is drawn: as typed (''), or as the
+// Markdown mark around it asks.
+type Piece = { text: string; mark: '' | 'code' | 'bold' | 'emphasis' | 'strike' }
+
+// How a marked piece is drawn inside the dim italic text of a thought. Emphasis
+// only loses its stars: the terminal cannot set it upright inside italic text,
+// so it is italic like the text around it.
+const STYLES = {
+  code: { color: CODE_COLOR },
+  bold: { bold: true },
+  emphasis: { italic: true },
+  strike: { strikethrough: true },
+} as const
+
+// The inline marks that are read, in this order at one place: code (``…`` and
+// `…`), bold (**…**), emphasis (*…*), strike (~~…~~) and a link ([text](url)).
+// A star counts only where it stands as Markdown wants it: `2 * 3` and `a*b`
+// are left alone. Underscores are never marks, because thoughts hold names
+// such as `__file__` and `x_{i+1}` far more often than emphasis.
+const INLINE =
+  /``(.+?)``|`([^`\n]+)`|\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\w*])|~~(?=\S)([^~\n]+?)(?<=\S)~~|\[([^\]\n]+)\]\(([^)\s]+)\)/g
+
+const FENCE = /^\s*```/
+const HEADING = /^#{1,6}\s+(\S.*)$/
+
+// One line of a thought, split at its inline marks. The marks themselves are
+// left out; a mark with no partner stays in the text as typed.
+const inlinePieces = (line: string): Piece[] => {
+  const pieces: Piece[] = []
+  let end = 0
+
+  for (const match of line.matchAll(INLINE)) {
+    const start = match.index ?? 0
+    const [whole, code2, code1, bold, emphasis, strike, linkText, linkUrl] = match
+
+    if (start > end) {
+      pieces.push({ text: line.slice(end, start), mark: '' })
+    }
+
+    if (code2 !== undefined || code1 !== undefined) {
+      pieces.push({ text: code2 ?? code1 ?? '', mark: 'code' })
+    } else if (bold !== undefined) {
+      pieces.push({ text: bold, mark: 'bold' })
+    } else if (emphasis !== undefined) {
+      pieces.push({ text: emphasis, mark: 'emphasis' })
+    } else if (strike !== undefined) {
+      pieces.push({ text: strike, mark: 'strike' })
+    } else {
+      // A link has nowhere to point in this text: its words, then its address.
+      pieces.push({ text: `${linkText ?? ''} (${linkUrl ?? ''})`, mark: '' })
+    }
+
+    end = start + whole.length
+  }
+
+  if (end < line.length) {
+    pieces.push({ text: line.slice(end), mark: '' })
+  }
+
+  return pieces
+}
+
+// A thought split into pieces. Besides the inline marks, a heading line is
+// drawn bold without its hashes, and the lines of a fenced block are drawn as
+// code without the fence. Lists, quotes and tables stay as typed. With
+// `isJoined`, the lines are joined, so no row of a cut thought is blank.
+const piecesOf = (text: string, isJoined: boolean): Piece[] => {
+  const found: Piece[] = []
+  let isCode = false
+
+  for (const [index, line] of text.split('\n').entries()) {
+    if (index > 0) {
+      found.push({ text: '\n', mark: '' })
+    }
+
+    if (FENCE.test(line)) {
+      isCode = !isCode
+    } else if (isCode) {
+      found.push({ text: line, mark: 'code' })
+    } else {
+      const title = HEADING.exec(line)?.[1]
+      found.push(...(title !== undefined ? [{ text: title, mark: 'bold' as const }] : inlinePieces(line)))
+    }
+  }
+
+  // Neighbours of one kind become one piece, so that the joining of lines sees
+  // the whole white space between two words.
+  const pieces: Piece[] = []
+
+  for (const piece of found) {
+    const last = pieces.at(-1)
+
+    if (last !== undefined && last.mark === piece.mark) {
+      last.text += piece.text
+    } else if (piece.text !== '') {
+      pieces.push({ ...piece })
+    }
+  }
+
+  return isJoined ? pieces.map(piece => ({ ...piece, text: joined(piece.text) })) : pieces
+}
+
+// A thought as it stands on the screen, without its marks.
+const unmarked = (text: string): string =>
+  piecesOf(text, false)
+    .map(piece => piece.text)
+    .join('')
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -323,7 +436,10 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Text dimColor italic maxLines={MAX_ROWS}>
-            {`∴ ${joined(text)}`}
+            {'∴ '}
+            {piecesOf(text, true).map(piece =>
+              piece.mark === '' ? piece.text : <Text {...STYLES[piece.mark]}>{piece.text}</Text>,
+            )}
           </Text>
           {row}
         </Box>
@@ -338,7 +454,9 @@ export const register: Register = on => {
         </Box>
         <Box flexGrow={1} flexShrink={1}>
           <Text dimColor italic maxLines={MAX_ROWS}>
-            {joined(shown)}
+            {piecesOf(shown, true).map(piece =>
+              piece.mark === '' ? piece.text : <Text {...STYLES[piece.mark]}>{piece.text}</Text>,
+            )}
           </Text>
         </Box>
       </Box>
@@ -389,8 +507,13 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const body = typeof e.props.text === 'string' ? e.props.text : ''
     const columns = Math.max(20, (e.viewport?.columns ?? 100) - 4)
-    const rows = countRows(body, columns)
+    const rows = countRows(unmarked(body), columns)
     const isLong = rows > MAX_ROWS + 1
+    // The thought with its Markdown marks drawn, not shown.
+    const marked = (isJoined: boolean) =>
+      piecesOf(body, isJoined).map(piece =>
+        piece.mark === '' ? piece.text : <Text {...STYLES[piece.mark]}>{piece.text}</Text>,
+      )
     // The mark moves while Claude Code's line above the row reads "Thinking".
     let mark = <Text dimColor>{'∴'}</Text>
 
@@ -415,7 +538,7 @@ export const register: Register = on => {
           {marker}
           <Box flexGrow={1} flexShrink={1}>
             <Text dimColor italic>
-              {body}
+              {marked(false)}
             </Text>
           </Box>
         </Box>
@@ -428,7 +551,6 @@ export const register: Register = on => {
     const hint = isOpen
       ? 'click to fold'
       : `… ${rows - MAX_ROWS} more lines · ${canClick ? 'click to expand' : 'ctrl+o shows all'}`
-    const shown = isOpen ? body : joined(body)
 
     return (
       <Box flexDirection="row" marginTop={1}>
@@ -443,11 +565,11 @@ export const register: Register = on => {
             <Box flexDirection="column">
               {isOpen ? (
                 <Text dimColor italic>
-                  {shown}
+                  {marked(false)}
                 </Text>
               ) : (
                 <Text dimColor italic maxLines={MAX_ROWS}>
-                  {shown}
+                  {marked(true)}
                 </Text>
               )}
               <Text dimColor>{hint}</Text>

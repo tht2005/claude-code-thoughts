@@ -296,3 +296,82 @@ test('with a tool block open, a thought takes no block of its own', async ($, on
   expect(rowOf(session, 'in the block')).toBe('')
   expect(await blockTexts($, 'u2')).toBe('')
 })
+
+// The Text elements of the live block after one step that thinks `text` and
+// then starts a shell command.
+const popupTexts = async ($: Engine, on: On, text: string) => {
+  const { looks } = await run($, on, [[think(0, text), tool(1, 'b1', 'Bash')]])
+  return (looks[0] ?? '').split('|')
+}
+
+test('inline code and bold in a thought are drawn without their marks', async ($, on) => {
+  const texts = await popupTexts($, on, 'I run `ls -la` and **stop** there')
+
+  // The code and the bold part are elements of their own inside the thought.
+  expect(texts).toContain('ls -la')
+  expect(texts).toContain('stop')
+  expect(texts.some(text => text.includes('`') || text.includes('*'))).toBe(false)
+  expect(texts.some(text => text.includes('I run ls -la and stop there'))).toBe(true)
+})
+
+test('a mark with no partner stays as typed', async ($, on) => {
+  const texts = await popupTexts($, on, 'the file `make_jobs.py is 2 * 3 ** 4 long')
+
+  expect(texts.some(text => text.includes('the file `make_jobs.py is 2 * 3 ** 4 long'))).toBe(true)
+})
+
+test('the row of a thought colours its marks too', async $ => {
+  const tree = JSON.stringify(
+    await $.ui.render({
+      plugin: 'thoughts',
+      surface: 'terminal',
+      component: 'note',
+      requestId: 'row:n1',
+      props: { text: 'I read `README.md` **twice**' },
+    } as unknown as Parameters<Engine['ui']['render']>[0]),
+  )
+
+  expect(tree).toContain('"README.md"')
+  expect(tree).toContain('"twice"')
+  expect(tree.includes('`') || tree.includes('**')).toBe(false)
+})
+
+test('text that only looks like a mark stays as typed', async ($, on) => {
+  const texts = await popupTexts($, on, 'I keep `__file__` aside: __pycache__ stays, x_{i+1} = a*b, 2 * 3 ** 4, and *.py or *.md files')
+
+  expect(
+    texts.some(text => text.includes('I keep __file__ aside: __pycache__ stays, x_{i+1} = a*b, 2 * 3 ** 4, and *.py or *.md files')),
+  ).toBe(true)
+})
+
+test('emphasis, strike and a link are drawn without their marks', async ($, on) => {
+  const texts = await popupTexts($, on, 'the *absorbs all* rival, ~~old~~ new, see [the page](https://example.com/a)')
+
+  expect(texts).toContain('absorbs all')
+  expect(texts).toContain('old')
+  expect(texts.some(text => text.includes('the absorbs all rival, old new, see the page (https://example.com/a)'))).toBe(true)
+})
+
+test('a heading and a fenced block are drawn without their marks, joined or not', async ($, on) => {
+  const text = '## The plan\nI run this:\n```\nls -la\ncat a.txt\n```\nThen I stop.'
+  const texts = await popupTexts($, on, text)
+
+  // Above a tool block the lines are joined.
+  expect(texts.some(found => found.includes('The plan I run this: ls -la cat a.txt Then I stop.'))).toBe(true)
+
+  // In a row of its own the lines stay.
+  const tree = JSON.stringify(
+    await $.ui.render({
+      plugin: 'thoughts',
+      surface: 'terminal',
+      component: 'note',
+      requestId: 'row:n2',
+      props: { text },
+    } as unknown as Parameters<Engine['ui']['render']>[0]),
+  )
+
+  expect(tree).toContain('"The plan"')
+  expect(tree).toContain('"ls -la"')
+  expect(tree).toContain('"cat a.txt"')
+  expect(tree.includes('```') || tree.includes('##')).toBe(false)
+})

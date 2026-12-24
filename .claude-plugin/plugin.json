@@ -1,6 +1,6 @@
 {
   "name": "thoughts",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Shows the model's thinking summaries in the normal view: above the live tool block while it runs, and as a dim row where no tool block holds the thought.",
   "author": { "name": "tht2005" },
   "license": "MIT",

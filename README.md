@@ -30,6 +30,24 @@ opens it). The mod shows such a thought only while it is new:
   of the row moves. When the next row is complete, the line reads
   `Thought for 4s`, the mark stands still, and nothing else moves.
 
+## Markdown in a thought
+
+A thought is drawn as dim italic text, and the Markdown marks in it are drawn,
+not shown:
+
+- Inline code stands in the colour that code has in a reply, without its
+  backticks. The lines of a fenced block are drawn the same way, without the
+  fence.
+- Bold is bold, and a heading is a bold line without its hashes.
+- Strike is struck through. Emphasis loses its stars and stays italic like the
+  text around it.
+- A link shows its words and then its address in brackets.
+
+A star counts as a mark only where Markdown wants it, so `2 * 3` and `a*b` stay
+as typed. Underscores are never read as marks, because thoughts hold names such
+as `__file__` and `x_{i+1}` far more often than emphasis. Lists, quotes and
+tables stay as typed.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
