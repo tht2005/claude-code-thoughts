@@ -9,12 +9,19 @@ verbose view, which also prints the full output of every tool call.
 
 ## What it does
 
-- Each thinking summary of the main conversation appears as a dim italic row
-  that starts with `∴`, before the tool call or answer that follows it.
-- A thought that would take more than 4 lines is cut to 3 lines, followed by a
-  line such as `… 7 more lines · click to expand`.
-- A click on a folded thought opens it. A second click folds it again.
-- `/thoughts` opens every long thought at once. Typing it again folds them.
+Claude Code keeps the full text of most thoughts inside the folded line of the
+tool calls they belong to (`Thought for 6s, ran 3 shell commands`; a click
+opens it). The mod shows such a thought only while it is new:
+
+- **Above the live tool block.** The current thought of the main conversation is
+  shown above the running tool, up to 6 lines, with a moving mark
+  (`·`, `:`, `∴`). It grows as the model thinks. The next thought replaces it.
+  It goes away when the model starts to write, and comes back above the next
+  tool if no new thought came first. It is gone when the turn ends.
+- **In a row of its own**, where no tool block holds the thought, for example a
+  thought just before an answer. The row is dim italic, starts with `∴` and
+  stays. A thought that would take more than 7 lines is cut to 6; a click opens
+  it, and a second click folds it again.
 
 ## Install
 
@@ -51,25 +58,33 @@ Add plugin.
 
 ## Limits
 
-- A row appears when a thinking block is complete, not word by word.
+- A row of its own appears when a thinking block is complete, not word by word.
 - Only the main conversation's thinking is shown, not a subagent's.
+- Which tools Claude Code folds into a block is a list in the mod (`Bash`,
+  `Read`, `Grep`, `Glob`, `ToolSearch` and the tools of MCP servers). A thought
+  before any other tool, with no block before it, gets a row of its own.
+- When a tool starts, Claude Code itself shows the thought under the tool for a
+  moment, until the tool's own line replaces it.
 - The number of hidden lines is an estimate from the terminal's width.
-- The transcript view (Ctrl+O) shows the thinking itself, so a thought can
-  appear there twice.
+- The transcript view (Ctrl+O) shows the thinking itself, so a thought with a
+  row of its own can appear there twice. So does a click on Claude Code's
+  `Thought for 3s` line above such a row.
 - Each row is saved in the session's transcript file as a notice. According to
   Claude Code's mod documentation, a notice is not sent to the model.
 - A click needs a terminal that reports mouse clicks to Claude Code. Where it
-  does not, use `/thoughts`.
+  does not, Ctrl+O shows the whole thought.
+- The mark stands still when reduced motion is on.
 
 ## Tested
 
 On Claude Code 2.1.357 only, in short terminal sessions on Linux. Other
 versions, the desktop app and the VS Code extension are not tested.
 
-## Change the fold
+## Change it
 
-The number of lines a long thought is cut to is `FOLD_ROWS` at the top of
-`hooks/register.tsx`.
+- The most lines a thought takes: `MAX_ROWS` at the top of `hooks/register.tsx`.
+- The frames of the moving mark and their speed: `FRAMES` and `FRAME_MS` at the
+  top of `hooks/mark.tsx`.
 
 ## License
 

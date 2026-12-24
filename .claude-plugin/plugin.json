@@ -1,7 +1,7 @@
 {
   "name": "thoughts",
-  "version": "0.2.2",
-  "description": "Shows each thinking summary of the main conversation as a dim row in the normal view, while tool output stays folded. A long one is cut to a few lines and opens on a click or with /thoughts.",
+  "version": "0.3.0",
+  "description": "Shows the model's thinking summaries in the normal view: above the live tool block while it runs, and as a dim row where no tool block holds the thought.",
   "author": { "name": "tht2005" },
   "license": "MIT",
   "types": "./types/index.d.ts"
